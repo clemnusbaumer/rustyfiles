@@ -1259,7 +1259,7 @@ impl Workspace {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             }
             TreeEvent::OpenTab(path, shift) => self.open_tab_as_set(Location::Path(path.clone()), *shift, window, cx),
-            TreeEvent::Menu(path) => self.sidebar_menu(path.clone(), window, cx),
+            TreeEvent::Menu(path) => self.sidebar_menu(path.clone(), None, window, cx),
             // from the keyboard: not the physical Shift key's classic menu, and next to the row, not at the mouse
             TreeEvent::KeyMenu(path, at) => self.sidebar_menu_at(path.clone(), false, None, *at, window, cx),
             TreeEvent::Leave => {

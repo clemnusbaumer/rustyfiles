@@ -5768,10 +5768,10 @@ impl Workspace {
                 .find(|g| &g.name == name).and_then(|g| g.folders.iter().find(|f| f.path == path)),
         };
         let label = entry.and_then(|entry| entry.label.clone());
-        let (target, list, workspace) = (path.to_path_buf(), list.clone(), me.clone());
+        let (target, edit_list, workspace) = (path.to_path_buf(), list.clone(), me.clone());
         let initial = label.clone().unwrap_or_default();
         items.push(Item::action(t!("Görünen adı düzenle…"), MenuIcon::Lucide(L::Pencil), move |w, cx| {
-            let (target, list, workspace) = (target.clone(), list.clone(), workspace.clone());
+            let (target, list, workspace) = (target.clone(), edit_list.clone(), workspace.clone());
             crate::prompt::show(
                 t!("Görünen adı düzenle…"),
                 None,
