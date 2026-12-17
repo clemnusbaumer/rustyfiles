@@ -3939,6 +3939,10 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sub(&pp, t!("Klasör grupları"), Some(t!("Sabitlenenlerin altında kendi adlarınızla klasör grupları ve bir Yeni grup düğmesi")), switch("sb-groups", &pp, groups_on, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_groups_on = !groups_on)
                 })),
+                sub(&pp, "OneCommander", Some(t!("Klasör gruplarını ve görünen adları Favorites.json dosyasından ekler.")),
+                    button("sb-import-onecommander", &pp, t!("OneCommander’dan içe aktar"), |window, cx| {
+                        pick_into(window, cx, t!("OneCommander’dan içe aktar"), PickTarget::OneCommander);
+                    })),
                 sub(&pp, t!("Sürücüler"), None, switch("sb-drives", &pp, shown("drives"), {
                     let on = shown("drives");
                     move |_, cx| settings::update(cx, |s| show_section(s, "drives", !on))
@@ -6490,6 +6494,15 @@ fn open_url(url: &'static str) {
 /// Update status and the button that fits it (Settings → About).
 fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     use crate::installer::State;
+    if cfg!(feature = "fork-portable") {
+        return card(
+            p,
+            L::Download,
+            t!("Güncellemeler"),
+            Some(t!("Bu özel derlemenin güncellemelerini GitHub Actions üzerinden indirin.")),
+            button("upd-fork", p, "GitHub Actions", |_, _| open_url("https://github.com/clemnusbaumer/rustyfiles/actions/workflows/build-custom-windows.yml")),
+        );
+    }
     let state = crate::installer::state();
     let text = match &state {
         State::NotInstalled => t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.").to_string(),
@@ -6673,7 +6686,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let pp = *p;
     let s = cx.global::<Settings>().clone();
     // the Store edition is updated by the Store: the switches for our own updates have nothing to switch there
-    let own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() {
+    let own_updates: Vec<AnyElement> = if cfg!(feature = "fork-portable") || rf_win::package::is_packaged() {
         Vec::new()
     } else {
         vec![
@@ -6793,6 +6806,7 @@ enum PickTarget {
     TextEditor,
     Git,
     QuickLook,
+    OneCommander,
 }
 
 /// Shows a notice on the window the user clicked in. The file dialog belongs to the shell thread and its hidden owner so by the
@@ -6829,6 +6843,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
         PickTarget::TextEditor => 5,
         PickTarget::Git => 6,
         PickTarget::QuickLook => 7,
+        PickTarget::OneCommander => 8,
     };
     rf_win::sta::run(move |owner| {
         use rf_win::dialogs::{Pick, pick};
@@ -6839,6 +6854,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
             0 => pick(owner, &title, Pick::File { filters: &f(&images) }),
             1 | 4 | 5 | 6 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
             7 => pick(owner, &title, Pick::File { filters: &[("QuickLook", "QuickLook.exe")] }),
+            8 => pick(owner, &title, Pick::File { filters: &[("Favorites.json", "*.json")] }),
             2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: "rustyfiles-ayarlar.toml" }),
             _ => pick(owner, &title, Pick::File { filters: &f(&toml) }),
         };
@@ -6846,6 +6862,43 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
     });
     cx.spawn(async move |cx| {
         let Ok(Some(path)) = rx.await else { return };
+        if kind == 8 {
+            let result = cx.background_executor().spawn(async move {
+                let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+                let favorites = crate::onecommander_import::parse(&text).map_err(|e| e.to_string())?;
+                let default_pins = if favorites.pinned.is_empty() {
+                    Vec::new()
+                } else {
+                    rf_win::known_folders().into_iter().map(|(_, path)| path.into()).collect()
+                };
+                Ok::<_, String>((favorites, default_pins))
+            }).await;
+            let _ = cx.update(|cx| {
+                let title = t!("OneCommander’dan içe aktar");
+                let (favorites, default_pins) = match result {
+                    Ok(imported) => imported,
+                    Err(e) => {
+                        notice_on(origin, title, format!("{} {e}", t!("Favorites.json içe aktarılamadı.")), cx);
+                        return;
+                    }
+                };
+                let groups = favorites.groups.len();
+                let rows = favorites.pinned.len() + favorites.groups.iter().map(|g| g.folders.len()).sum::<usize>();
+                let mut message = if rows == 0 {
+                    t!("İçe aktarılabilecek klasör bulunamadı.").to_string()
+                } else {
+                    format!("{} {groups}\n{} {rows}", t!("İçe aktarılan gruplar:"), t!("İçe aktarılan sık kullanılanlar:"))
+                };
+                if favorites.skipped > 0 {
+                    message.push_str(&format!("\n{} {}", t!("Atlanan öğeler:"), favorites.skipped));
+                }
+                if rows > 0 {
+                    settings::update(cx, |s| crate::onecommander_import::merge(s, favorites, default_pins));
+                }
+                notice_on(origin, title, message, cx);
+            });
+            return;
+        }
         let _ = cx.update(|cx| match kind {
             0 => settings::update(cx, |s| s.background_image = Some(path)),
             1 => settings::update(cx, |s| s.ide_path = path.display().to_string()),

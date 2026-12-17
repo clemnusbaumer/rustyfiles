@@ -934,14 +934,22 @@ impl Places {
                     .collect::<Vec<_>>(),
                 Some(paths) => paths
                     .into_iter()
-                    .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
-                        None => Pinned {
-                            title: rf_core::history::pin_name(&path),
-                            path,
-                            icon: L::Folder,
-                            shell_icon: None,
-                        },
+                    .map(|entry| entry.path)
+                    .map(|path| {
+                        use rf_core::history::Location;
+                        if let Some(loc) = crate::settings::sidebar_shell_location(&path) {
+                            let icon = if matches!(loc, Location::RecycleBin) { L::Trash } else { L::Monitor };
+                            return Pinned { title: loc.title(), path, icon, shell_icon: None };
+                        }
+                        match known.iter().find(|(_, p)| *p == path) {
+                            Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
+                            None => Pinned {
+                                title: rf_core::history::pin_name(&path),
+                                path,
+                                icon: L::Folder,
+                                shell_icon: None,
+                            },
+                        }
                     })
                     .collect(),
             };
@@ -979,7 +987,7 @@ impl Places {
             let (pinned, user_folders, mut drives, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
-            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
+            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).filter(|p| crate::settings::sidebar_shell_location(&p.path).is_none()).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
             let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
             let _ = this.update(cx, |p, cx| {
                 // Demo hook (#3065): with RUSTYFILES_EJECT_FAKE=1 a made-up removable Z: drive is listed until it is force-stopped,
@@ -1086,16 +1094,20 @@ pub fn drive_icon(d: &Drive) -> L {
 /// `None` when no pin is touched.
 ///
 /// WHY (a deleted folder stayed in the sidebar): the pins are a list in the settings, and deleting or renaming the folder did not touch it.
-pub fn pins_after(pins: &[std::path::PathBuf], from: &std::path::Path, to: Option<&std::path::Path>) -> Option<Vec<std::path::PathBuf>> {
-    let touched = |p: &std::path::PathBuf| p.starts_with(from);
-    if !pins.iter().any(touched) {
+pub fn pins_after(
+    pins: &[crate::settings::SidebarFolder], from: &std::path::Path, to: Option<&std::path::Path>,
+) -> Option<Vec<crate::settings::SidebarFolder>> {
+    if !pins.iter().any(|p| p.path.starts_with(from)) {
         return None;
     }
     Some(
         pins.iter()
-            .filter_map(|p| match (p.strip_prefix(from), to) {
+            .filter_map(|p| match (p.path.strip_prefix(from), to) {
                 (Ok(_), None) => None,
-                (Ok(rest), Some(to)) => Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) }),
+                (Ok(rest), Some(to)) => Some(crate::settings::SidebarFolder {
+                    path: if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) },
+                    label: p.label.clone(),
+                }),
                 (Err(_), _) => Some(p.clone()),
             })
             .collect(),
@@ -1253,15 +1265,20 @@ mod recent_merge_tests {
 #[cfg(test)]
 mod pins_follow_tests {
     use super::pins_after;
+    use crate::settings::SidebarFolder;
     use std::path::{Path, PathBuf};
+
+    fn pin(path: &str) -> SidebarFolder {
+        PathBuf::from(path).into()
+    }
 
     #[test]
     fn a_pin_goes_with_its_folder_or_follows_it() {
-        let pins = vec![PathBuf::from(r"C:\a\Work"), PathBuf::from(r"C:\a\Work\inner"), PathBuf::from(r"D:\Photos")];
-        assert_eq!(pins_after(&pins, Path::new(r"C:\a\Work"), None), Some(vec![PathBuf::from(r"D:\Photos")]), "deleted: it and what was inside go");
+        let pins = vec![pin(r"C:\a\Work"), pin(r"C:\a\Work\inner"), pin(r"D:\Photos")];
+        assert_eq!(pins_after(&pins, Path::new(r"C:\a\Work"), None), Some(vec![pin(r"D:\Photos")]), "deleted: it and what was inside go");
         assert_eq!(
             pins_after(&pins, Path::new(r"C:\a\Work"), Some(Path::new(r"C:\a\Job"))),
-            Some(vec![PathBuf::from(r"C:\a\Job"), PathBuf::from(r"C:\a\Job\inner"), PathBuf::from(r"D:\Photos")])
+            Some(vec![pin(r"C:\a\Job"), pin(r"C:\a\Job\inner"), pin(r"D:\Photos")])
         );
         assert_eq!(pins_after(&pins, Path::new(r"C:\a\Wor"), None), None, "a name that only starts the same is another folder");
         assert_eq!(pins_after(&pins, Path::new(r"E:\x"), None), None);

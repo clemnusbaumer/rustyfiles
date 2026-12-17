@@ -1,0 +1,51 @@
+name: Build custom Windows ZIP
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Produce a ZIP for PRs from branches in this fork, and allow manual builds after merge.
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'clemnusbaumer/rustyfiles' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build unsigned x64 binaries
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate --features rf-app/fork-portable
+      - name: Stage portable files and verify they are present
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path portable/current | Out-Null
+          $files = @(
+            'rustyfiles.exe',
+            'directlook.exe',
+            'rustyfiles-shellguard.exe',
+            'rustyfiles-elevated.exe',
+            'rustyfiles_dialog.dll'
+          )
+          foreach ($file in $files) {
+            Copy-Item "target/release/$file" portable/current/ -ErrorAction Stop
+          }
+          New-Item -ItemType File -Path portable/.portable | Out-Null
+          Copy-Item LICENSE portable/ -ErrorAction Stop
+      - name: Upload portable ZIP
+        id: artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyfiles-custom-windows-x64
+          path: portable/
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Link the download
+        shell: pwsh
+        env:
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        run: |
+          Add-Content $env:GITHUB_STEP_SUMMARY "[Download rustyfiles-custom-windows-x64.zip]($env:ARTIFACT_URL)"
+          Add-Content $env:GITHUB_STEP_SUMMARY 'Extract the whole ZIP to a writable folder and run `current/rustyfiles.exe`.'

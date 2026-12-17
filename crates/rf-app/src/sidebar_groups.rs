@@ -40,8 +40,8 @@ pub fn add_folders(groups: &mut [SidebarGroup], name: &str, folders: &[PathBuf])
     let Some(g) = find(groups, name).map(|i| &mut groups[i]) else { return false };
     let before = g.folders.len();
     for f in folders {
-        if !g.folders.contains(f) {
-            g.folders.push(f.clone());
+        if !g.folders.iter().any(|entry| &entry.path == f) {
+            g.folders.push(f.clone().into());
         }
     }
     g.folders.len() != before
@@ -51,7 +51,7 @@ pub fn add_folders(groups: &mut [SidebarGroup], name: &str, folders: &[PathBuf])
 pub fn remove_folder(groups: &mut [SidebarGroup], name: &str, folder: &Path) -> bool {
     let Some(g) = find(groups, name).map(|i| &mut groups[i]) else { return false };
     let before = g.folders.len();
-    g.folders.retain(|f| f != folder);
+    g.folders.retain(|f| f.path != folder);
     g.folders.len() != before
 }
 
@@ -60,16 +60,16 @@ pub fn remove_folder(groups: &mut [SidebarGroup], name: &str, folder: &Path) -> 
 /// group's copy dragged over), that one stays and the dragged one goes. Whether anything changed.
 pub fn move_folder(groups: &mut [SidebarGroup], from: &str, folder: &Path, to: &str, target: Option<&Path>) -> bool {
     let (Some(fi), Some(ti)) = (find(groups, from), find(groups, to)) else { return false };
-    let Some(at) = groups[fi].folders.iter().position(|f| f == folder) else { return false };
+    let Some(at) = groups[fi].folders.iter().position(|f| f.path == folder) else { return false };
     if target == Some(folder) {
         return false;
     }
     let moving = groups[fi].folders.remove(at);
-    if fi != ti && groups[ti].folders.contains(&moving) {
+    if fi != ti && groups[ti].folders.iter().any(|f| f.path == moving.path) {
         return true;
     }
     let dest = &mut groups[ti].folders;
-    let ix = match target.and_then(|t| dest.iter().position(|f| f == t)) {
+    let ix = match target.and_then(|t| dest.iter().position(|f| f.path == t)) {
         // (within its own group, dragged down: the folder lands after the one it was let go on, as the pins' line shows it)
         Some(t) if fi == ti && t >= at => t + 1,
         Some(t) => t,
@@ -127,7 +127,7 @@ pub fn new_group_dialog(folders: Vec<PathBuf>, window: &mut Window, cx: &mut App
             crate::prompt::Button::new(t!("Oluştur"), crate::prompt::Kind::Primary, move |text, _, cx| {
                 let groups = cx.global::<crate::settings::Settings>().sidebar_groups.clone();
                 let name = checked_name(&groups, &text.unwrap_or_default(), None)?;
-                let folders = folders.clone();
+                let folders = folders.iter().cloned().map(Into::into).collect();
                 update(cx, move |g| g.push(SidebarGroup { name, folders, folded: false }));
                 Ok(())
             }),
@@ -215,7 +215,7 @@ pub fn menu_items(folder: &Path, cx: &App) -> Vec<Item> {
     let mut add: Vec<Item> = s
         .sidebar_groups
         .iter()
-        .filter(|g| !g.folders.iter().any(|f| f == folder))
+        .filter(|g| !g.folders.iter().any(|f| f.path == folder))
         .map(|g| {
             let (name, f) = (g.name.clone(), folder.to_path_buf());
             Item::action(g.name.clone(), MenuIcon::Lucide(L::Layers), move |_, cx| update(cx, |g| {
@@ -229,7 +229,7 @@ pub fn menu_items(folder: &Path, cx: &App) -> Vec<Item> {
     let f = folder.to_path_buf();
     add.push(Item::action(t!("Yeni grup…"), MenuIcon::Lucide(L::Plus), move |w, cx| new_group_dialog(vec![f.clone()], w, cx)));
     let mut items = vec![Item::sub(t!("Gruba ekle"), MenuIcon::Lucide(L::Layers), add)];
-    let holding: Vec<&SidebarGroup> = s.sidebar_groups.iter().filter(|g| g.folders.iter().any(|f| f == folder)).collect();
+    let holding: Vec<&SidebarGroup> = s.sidebar_groups.iter().filter(|g| g.folders.iter().any(|f| f.path == folder)).collect();
     for g in &holding {
         let (name, f) = (g.name.clone(), folder.to_path_buf());
         // (the group's name only when two hold the folder: "Remove from group" says enough for one)
@@ -246,11 +246,11 @@ mod tests {
     use super::*;
 
     fn group(name: &str, folders: &[&str]) -> SidebarGroup {
-        SidebarGroup { name: name.into(), folders: folders.iter().map(PathBuf::from).collect(), folded: false }
+        SidebarGroup { name: name.into(), folders: folders.iter().map(|path| PathBuf::from(path).into()).collect(), folded: false }
     }
 
     fn names(g: &SidebarGroup) -> Vec<String> {
-        g.folders.iter().map(|f| f.to_string_lossy().into_owned()).collect()
+        g.folders.iter().map(|f| f.path.to_string_lossy().into_owned()).collect()
     }
 
     #[test]
@@ -304,6 +304,17 @@ mod tests {
         assert!(move_folder(&mut groups, "P", Path::new("a"), "T", Some(Path::new("x"))));
         assert!(groups[0].folders.is_empty());
         assert_eq!(names(&groups[1]), ["a", "x"]);
+    }
+
+    #[test]
+    fn a_label_moves_with_its_group_folder_and_follows_a_disk_rename() {
+        let mut groups = vec![group("First", &["Work"]), group("Second", &[])];
+        groups[0].folders[0].label = Some("Client files".into());
+        assert!(move_folder(&mut groups, "First", Path::new("Work"), "Second", None));
+        let next = after_move(&groups, Path::new("Work"), Some(Path::new("Renamed"))).unwrap();
+        assert!(next[0].folders.is_empty());
+        assert_eq!(next[1].folders[0].path, Path::new("Renamed"));
+        assert_eq!(next[1].folders[0].label.as_deref(), Some("Client files"));
     }
 
     #[test]

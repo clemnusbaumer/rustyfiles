@@ -40,13 +40,20 @@ impl Workspace {
             if g.folded && !rail {
                 continue;
             }
-            let named: Vec<(String, &Path)> = g.folders.iter().map(|f| (rf_core::history::pin_name(f), f.as_path())).collect();
+            let named: Vec<(String, &Path)> = g.folders.iter().map(|f| (super::sidebar_folder_name(&f.path), f.path.as_path())).collect();
             let labels = crate::places::pin_labels(&named);
-            for (j, (path, title)) in g.folders.iter().zip(labels).enumerate() {
-                let loc = Location::Path(path.clone());
+            for (j, (folder, fallback)) in g.folders.iter().zip(labels).enumerate() {
+                let path = &folder.path;
+                let title = folder.label.clone().unwrap_or(fallback);
+                let loc = crate::settings::sidebar_shell_location(path).unwrap_or_else(|| Location::Path(path.clone()));
+                let icon = match &loc {
+                    Location::RecycleBin => L::Trash,
+                    Location::Shell { .. } => L::Monitor,
+                    _ => L::Folder,
+                };
                 let active = *cur == loc;
                 active_shown |= active;
-                let row = self.sidebar_item(("sb-grp-row", gi * 10_000 + j).into(), L::Folder, p.accent, title.clone(), loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+                let row = self.sidebar_item_with_shell_icon(("sb-grp-row", gi * 10_000 + j).into(), icon, p.accent, title.clone(), loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES, None, Some((super::SidebarFolderList::Group(g.name.clone()), path.clone())));
                 col = col.child(self.group_row(gi * 10_000 + j, j, &g.name, path, title, row, p, cx));
             }
         }
@@ -270,5 +277,5 @@ impl Workspace {
 /// Where `path` stands in the group `group` right now (the drawn rows may be a frame behind a change).
 fn groups_row_ix(cx: &App, group: &str, path: &Path) -> Option<usize> {
     let g = &cx.global::<crate::settings::Settings>().sidebar_groups;
-    groups::find(g, group).and_then(|i| g[i].folders.iter().position(|f| f == path))
+    groups::find(g, group).and_then(|i| g[i].folders.iter().position(|f| f.path == path))
 }
