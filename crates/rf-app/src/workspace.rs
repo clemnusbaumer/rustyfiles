@@ -907,7 +907,7 @@ fn update_jump_list(places: &crate::places::Places) {
         return;
     }
     // as the sidebar shows them: a built in title in the UI language and a folder name as it is
-    let pins: Vec<(String, PathBuf)> = places.pinned.iter().map(|p| (crate::places::pin_title(p), p.path.clone())).collect();
+    let pins: Vec<(String, PathBuf)> = places.pinned.iter().filter(|p| crate::settings::sidebar_shell_location(&p.path).is_none()).map(|p| (crate::places::pin_title(p), p.path.clone())).collect();
     // the folders used last (Windows' recent items), without the pinned ones
     let recent: Vec<(String, PathBuf)> = places
         .recent
@@ -1855,6 +1855,11 @@ pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
 enum SidebarFolderList {
     Pinned,
     Group(String),
+}
+
+fn sidebar_folder_name(path: &Path) -> String {
+    crate::settings::sidebar_shell_location(path)
+        .map_or_else(|| rf_core::history::pin_name(path), |loc| crate::i18n::td(&loc.title()))
 }
 
 impl Workspace {
@@ -5565,39 +5570,7 @@ impl Workspace {
             },
         ];
         if let Some(list) = &folder_list {
-            let entry = match list {
-                SidebarFolderList::Pinned => pins.iter().find(|p| p.path == path),
-                SidebarFolderList::Group(name) => cx.global::<crate::settings::Settings>().sidebar_groups.iter()
-                    .find(|g| &g.name == name).and_then(|g| g.folders.iter().find(|f| f.path == path)),
-            };
-            let label = entry.and_then(|entry| entry.label.clone());
-            let (target, list, workspace) = (path.clone(), list.clone(), me.clone());
-            let initial = label.clone().unwrap_or_default();
-            items.push(Item::action(t!("Görünen adı düzenle…"), MenuIcon::Lucide(L::Pencil), move |w, cx| {
-                let (target, list, workspace) = (target.clone(), list.clone(), workspace.clone());
-                crate::prompt::show(
-                    t!("Görünen adı düzenle…"),
-                    None,
-                    Some((initial.clone(), rf_core::history::pin_name(&target))),
-                    vec![
-                        crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
-                            let label = text.unwrap_or_default().trim().to_string();
-                            let label = (!label.is_empty()).then_some(label);
-                            let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, label, cx));
-                            Ok(())
-                        }),
-                        crate::prompt::Button::cancel(),
-                    ],
-                    w,
-                    cx,
-                );
-            }));
-            if label.is_some() {
-                let (target, list, workspace) = (path.clone(), list.clone(), me.clone());
-                items.push(Item::action(t!("Görünen adı sıfırla"), MenuIcon::Lucide(L::X), move |_, cx| {
-                    let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, None, cx));
-                }));
-            }
+            items.extend(self.sidebar_label_items(list, &path, cx));
         }
         if cx.global::<crate::settings::Settings>().sidebar_recent > 0 && crate::folder_history::is_listed(&path) {
             items.push(Item::action(t!("Son klasörlerden kaldır"), MenuIcon::Lucide(L::ListX), with(|_, p, _, cx| {
@@ -5780,6 +5753,72 @@ impl Workspace {
         };
         let view = self.active_tab().downgrade();
         crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), view, cx);
+    }
+
+    fn sidebar_label_items(
+        &self, list: &SidebarFolderList, path: &Path, cx: &Context<Self>,
+    ) -> Vec<crate::fluent_menu::Item> {
+        use crate::fluent_menu::{Item, MenuIcon};
+        let settings = cx.global::<crate::settings::Settings>();
+        let me = cx.entity().downgrade();
+        let mut items = Vec::new();
+        let entry = match list {
+            SidebarFolderList::Pinned => settings.pinned.as_deref().and_then(|pins| pins.iter().find(|p| p.path == path)),
+            SidebarFolderList::Group(name) => settings.sidebar_groups.iter()
+                .find(|g| &g.name == name).and_then(|g| g.folders.iter().find(|f| f.path == path)),
+        };
+        let label = entry.and_then(|entry| entry.label.clone());
+        let (target, list, workspace) = (path.to_path_buf(), list.clone(), me.clone());
+        let initial = label.clone().unwrap_or_default();
+        items.push(Item::action(t!("Görünen adı düzenle…"), MenuIcon::Lucide(L::Pencil), move |w, cx| {
+            let (target, list, workspace) = (target.clone(), list.clone(), workspace.clone());
+            crate::prompt::show(
+                t!("Görünen adı düzenle…"),
+                None,
+                Some((initial.clone(), sidebar_folder_name(&target))),
+                vec![
+                    crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                        let label = text.unwrap_or_default().trim().to_string();
+                        let label = (!label.is_empty()).then_some(label);
+                        let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, label, cx));
+                        Ok(())
+                    }),
+                    crate::prompt::Button::cancel(),
+                ],
+                w,
+                cx,
+            );
+        }));
+        if label.is_some() {
+            let (target, list, workspace) = (path.to_path_buf(), list.clone(), me.clone());
+            items.push(Item::action(t!("Görünen adı sıfırla"), MenuIcon::Lucide(L::X), move |_, cx| {
+                let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, None, cx));
+            }));
+        }
+        items
+    }
+
+    fn sidebar_shell_menu(&mut self, list: &SidebarFolderList, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{Item, Menu, MenuIcon};
+        let mut items = self.sidebar_label_items(list, path, cx);
+        let path = path.to_path_buf();
+        match list {
+            SidebarFolderList::Pinned => {
+                let me = cx.entity().downgrade();
+                items.push(Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), move |_, cx| {
+                    let _ = me.update(cx, |ws, cx| ws.set_pinned(path.clone(), false, cx));
+                }));
+            }
+            SidebarFolderList::Group(name) => {
+                let name = name.clone();
+                items.push(Item::action(t!("Gruptan kaldır"), MenuIcon::Lucide(L::X), move |_, cx| {
+                    crate::sidebar_groups::update(cx, |groups| {
+                        crate::sidebar_groups::remove_folder(groups, &name, &path);
+                    });
+                }));
+            }
+        }
+        crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
     fn set_sidebar_folder_label(&self, list: &SidebarFolderList, path: &Path, label: Option<String>, cx: &mut App) {
@@ -7323,10 +7362,17 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&str>,
-        folder_list: Option<SidebarFolderList>,
+        folder_row: Option<(SidebarFolderList, PathBuf)>,
     ) -> impl IntoElement + use<> {
-        let path_tip = folder_list.as_ref().and_then(|_| target.path())
-            .map(|path| rf_core::history::redact_credentials(&path.to_string_lossy()));
+        let path_tip = folder_row.as_ref().map(|(_, path)| {
+            if target.path().is_some() {
+                rf_core::history::redact_credentials(&path.to_string_lossy())
+            } else {
+                sidebar_folder_name(path)
+            }
+        });
+        let default_recycle_menu = folder_row.is_none() && matches!(target, Location::RecycleBin);
+        let menu_path = folder_row.as_ref().map(|(_, path)| path.clone()).or_else(|| target.path().map(Path::to_path_buf));
         let target2 = target.clone();
         let target3 = target.clone();
         let spring_to = target.clone();
@@ -7601,12 +7647,17 @@ impl Workspace {
                     this.places.update(cx, |places, cx| places.set_recycle_icon_hovered(*hovered, cx));
                 }))
             })
-            .when_some(target3.path().map(Path::to_path_buf), |d, path| {
+            .when_some(menu_path, |d, path| {
                 d.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.sidebar_menu(path.clone(), folder_list.clone(), window, cx);
+                        let list = folder_row.as_ref().map(|(list, _)| list);
+                        if let Some(list) = list.filter(|_| crate::settings::sidebar_shell_location(&path).is_some()) {
+                            this.sidebar_shell_menu(list, &path, window, cx);
+                        } else {
+                            this.sidebar_menu(path.clone(), list.cloned(), window, cx);
+                        }
                     }),
                 )
             })
@@ -7619,7 +7670,7 @@ impl Workspace {
                     }),
                 )
             })
-            .when(matches!(target3, Location::RecycleBin), |d| {
+            .when(default_recycle_menu, |d| {
                 d.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -7686,7 +7737,7 @@ impl Workspace {
             })
             // files dropped on the Recycle Bin go into it, as on macOS' Trash and Explorer's own bin (issue 232). The log line
             // is for issue 1936: the drop was taken and nothing happened, with no trace of whether this handler ran.
-            .when(matches!(target3, Location::RecycleBin), |d| {
+            .when(default_recycle_menu, |d| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                     .on_drag_move::<ExternalPaths>(|ev, _, _| {
                         if ev.bounds.contains(&ev.event.position) {
@@ -7915,7 +7966,7 @@ impl Workspace {
             if recycle_position == Some(i) {
                 head = head.children(recycle_item.take());
             }
-            let loc = Location::Path(f.path.clone());
+            let loc = crate::settings::sidebar_shell_location(&f.path).unwrap_or_else(|| Location::Path(f.path.clone()));
             let active = cur == loc;
             let title = cx.global::<crate::settings::Settings>().pinned.as_deref()
                 .and_then(|pins| pins.iter().find(|pin| pin.path == f.path))
@@ -7924,7 +7975,7 @@ impl Workspace {
             let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into() };
             let target_path = f.path.clone();
             let recycle_target = f.path.clone();
-            let item = self.sidebar_item_with_shell_icon(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES, None, Some(SidebarFolderList::Pinned));
+            let item = self.sidebar_item_with_shell_icon(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES, None, Some((SidebarFolderList::Pinned, f.path.clone())));
             // drag a pin onto another to reorder
             head = head.child(
                 div()

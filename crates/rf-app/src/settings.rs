@@ -201,6 +201,16 @@ pub struct SidebarFolder {
     pub label: Option<String>,
 }
 
+/// The two Windows locations that can stand in for a folder path in the sidebar.
+pub fn sidebar_shell_location(path: &std::path::Path) -> Option<rf_core::history::Location> {
+    use rf_core::history::Location;
+    match path.to_str()? {
+        "shell:MyComputerFolder" => Some(Location::this_pc()),
+        "shell:RecycleBinFolder" => Some(Location::RecycleBin),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum SavedSidebarFolder {

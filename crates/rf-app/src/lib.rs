@@ -22,6 +22,7 @@ mod bench_view;
 mod fast_start;
 mod brand;
 mod settings_transfer;
+mod onecommander_import;
 mod donate;
 mod ferry;
 mod addons;

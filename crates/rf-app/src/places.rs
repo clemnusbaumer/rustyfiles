@@ -935,14 +935,21 @@ impl Places {
                 Some(paths) => paths
                     .into_iter()
                     .map(|entry| entry.path)
-                    .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
-                        None => Pinned {
-                            title: rf_core::history::pin_name(&path),
-                            path,
-                            icon: L::Folder,
-                            shell_icon: None,
-                        },
+                    .map(|path| {
+                        use rf_core::history::Location;
+                        if let Some(loc) = crate::settings::sidebar_shell_location(&path) {
+                            let icon = if matches!(loc, Location::RecycleBin) { L::Trash } else { L::Monitor };
+                            return Pinned { title: loc.title(), path, icon, shell_icon: None };
+                        }
+                        match known.iter().find(|(_, p)| *p == path) {
+                            Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
+                            None => Pinned {
+                                title: rf_core::history::pin_name(&path),
+                                path,
+                                icon: L::Folder,
+                                shell_icon: None,
+                            },
+                        }
                     })
                     .collect(),
             };
@@ -980,7 +987,7 @@ impl Places {
             let (pinned, user_folders, mut drives, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
-            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
+            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).filter(|p| crate::settings::sidebar_shell_location(&p.path).is_none()).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
             let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
             let _ = this.update(cx, |p, cx| {
                 // Demo hook (#3065): with RUSTYFILES_EJECT_FAKE=1 a made-up removable Z: drive is listed until it is force-stopped,
