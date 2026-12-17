@@ -1,6 +1,8 @@
 name: Build custom Windows ZIP
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -8,6 +10,8 @@ permissions:
 
 jobs:
   build:
+    # Produce a ZIP for PRs from branches in this fork, and allow manual builds after merge.
+    if: github.event_name == 'workflow_dispatch' || (github.repository == 'clemnusbaumer/rustyfiles' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
