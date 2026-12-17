@@ -6490,6 +6490,15 @@ fn open_url(url: &'static str) {
 /// Update status and the button that fits it (Settings → About).
 fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     use crate::installer::State;
+    if cfg!(feature = "fork-portable") {
+        return card(
+            p,
+            L::Download,
+            t!("Güncellemeler"),
+            Some(t!("Bu özel derlemenin güncellemelerini GitHub Actions üzerinden indirin.")),
+            button("upd-fork", p, "GitHub Actions", |_, _| open_url("https://github.com/clemnusbaumer/rustyfiles/actions/workflows/build-custom-windows.yml")),
+        );
+    }
     let state = crate::installer::state();
     let text = match &state {
         State::NotInstalled => t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.").to_string(),
@@ -6673,7 +6682,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let pp = *p;
     let s = cx.global::<Settings>().clone();
     // the Store edition is updated by the Store: the switches for our own updates have nothing to switch there
-    let own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() {
+    let own_updates: Vec<AnyElement> = if cfg!(feature = "fork-portable") || rf_win::package::is_packaged() {
         Vec::new()
     } else {
         vec![

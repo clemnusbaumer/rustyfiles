@@ -94,15 +94,46 @@ fn map_strings(v: &mut toml::Value, f: &dyn Fn(&str) -> String) {
     }
 }
 
+/// Portable profile paths apply to the target of a sidebar row, while its display label is literal text.
+fn map_sidebar_paths(rows: &mut toml::Value, f: &dyn Fn(&str) -> String) {
+    if let Some(rows) = rows.as_array_mut() {
+        for row in rows {
+            if let Some(entry) = row.as_table_mut() {
+                if let Some(path) = entry.get_mut("path") {
+                    map_strings(path, f);
+                }
+            } else {
+                map_strings(row, f);
+            }
+        }
+    }
+}
+
+fn map_settings_paths(settings: &mut toml::Table, f: &dyn Fn(&str) -> String) {
+    for (key, value) in settings.iter_mut() {
+        match key.as_str() {
+            "pinned" => map_sidebar_paths(value, f),
+            "sidebar_groups" => {
+                if let Some(groups) = value.as_array_mut() {
+                    for group in groups {
+                        if let Some(rows) = group.as_table_mut().and_then(|g| g.get_mut("folders")) {
+                            map_sidebar_paths(rows, f);
+                        }
+                    }
+                }
+            }
+            _ => map_strings(value, f),
+        }
+    }
+}
+
 /// The text of an exported settings file: the settings with the profile's paths made portable, and the Open / Save dialog choice.
 pub fn export_text(settings: &toml::Table, dialogs_on: bool, profile: &str) -> Result<String, toml::ser::Error> {
     let mut t = settings.clone();
     for k in PRIVATE_KEYS {
         t.remove(*k);
     }
-    let mut v = toml::Value::Table(t);
-    map_strings(&mut v, &|s| to_portable(s, profile));
-    let toml::Value::Table(mut t) = v else { unreachable!() };
+    map_settings_paths(&mut t, &|s| to_portable(s, profile));
     t.insert(DIALOGS_KEY.into(), toml::Value::Boolean(dialogs_on));
     toml::to_string_pretty(&t)
 }
@@ -115,10 +146,9 @@ pub fn import_text(text: &str, profile: &str) -> Result<(String, Option<bool>), 
     for k in PRIVATE_KEYS {
         t.remove(*k);
     }
-    let mut v = toml::Value::Table(t);
-    map_strings(&mut v, &|s| from_portable(s, profile));
+    map_settings_paths(&mut t, &|s| from_portable(s, profile));
     // (a file that cannot be written back is an error the user hears about and not an empty text that imports as defaults: issue 2635)
-    Ok((toml::to_string(&v).map_err(|e| e.to_string())?, dialogs))
+    Ok((toml::to_string(&t).map_err(|e| e.to_string())?, dialogs))
 }
 
 /// This PC's profile folder (`%USERPROFILE%`), or nothing to replace when it is not set.

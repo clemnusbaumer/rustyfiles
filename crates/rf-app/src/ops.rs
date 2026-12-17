@@ -1835,11 +1835,10 @@ impl FolderView {
         log::debug!("pin: {}", dir.display());
         let current: Vec<PathBuf> = self.places_pinned_paths(cx);
         crate::settings::update(cx, |s| {
-            let mut v = s.pinned.clone().unwrap_or(current);
-            if !v.contains(&dir) {
-                v.push(dir);
+            let v = s.pinned.get_or_insert_with(|| current.into_iter().map(Into::into).collect());
+            if !v.iter().any(|p| p.path == dir) {
+                v.push(dir.into());
             }
-            s.pinned = Some(v);
         });
         log::debug!("pin: saved, the sidebar is read again");
         self.refresh_places(cx);

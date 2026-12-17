@@ -1851,6 +1851,12 @@ pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
         .then(|| p.clone())
 }
 
+#[derive(Clone)]
+enum SidebarFolderList {
+    Pinned,
+    Group(String),
+}
+
 impl Workspace {
     pub(crate) fn new(
         start: WindowStart,
@@ -2540,7 +2546,7 @@ impl Workspace {
         }
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
-            FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),
+            FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), None, window, cx),
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
@@ -5328,11 +5334,11 @@ impl Workspace {
     /// The pin list as it is right now: the user's list from settings (updated synchronously),
     /// else the defaults shown by `Places`. `Places` itself refreshes asynchronously, so reading it
     /// right after a change would undo that change.
-    fn current_pins(&self, cx: &App) -> Vec<PathBuf> {
+    fn current_pins(&self, cx: &App) -> Vec<crate::settings::SidebarFolder> {
         cx.global::<crate::settings::Settings>()
             .pinned
             .clone()
-            .unwrap_or_else(|| self.places.read(cx).pinned.iter().map(|f| f.path.clone()).collect())
+            .unwrap_or_else(|| self.places.read(cx).pinned.iter().map(|f| f.path.clone().into()).collect())
     }
 
     /// Reorders pinned entries (drag & drop in the sidebar); persisted as the user's pin list.
@@ -5484,18 +5490,18 @@ impl Workspace {
 
     /// Right-click on a sidebar folder/drive: the Explorer menu (eject, properties, format…)
     /// plus open in new tab/window and pin/unpin.
-    fn sidebar_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn sidebar_menu(&mut self, path: PathBuf, folder_list: Option<SidebarFolderList>, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(windows)]
         let shift = unsafe {
             windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32) < 0
         };
         #[cfg(not(windows))]
         let shift = false;
-        self.sidebar_menu_at(path, shift, window.mouse_position(), window, cx);
+        self.sidebar_menu_at(path, shift, folder_list, window.mouse_position(), window, cx);
     }
 
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
-    fn sidebar_menu_at(&mut self, path: PathBuf, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn sidebar_menu_at(&mut self, path: PathBuf, classic: bool, folder_list: Option<SidebarFolderList>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon, Sub};
         if classic {
             // the classic Explorer menu, extended verbs included, with our terminal rows as in the file list's Shift menu; none
@@ -5530,7 +5536,8 @@ impl Workspace {
             return;
         }
         let me = cx.entity().downgrade();
-        let is_pinned = self.current_pins(cx).contains(&path);
+        let pins = self.current_pins(cx);
+        let is_pinned = pins.iter().any(|p| p.path == path);
         let root = path.parent().is_none();
         let with = |f: fn(&mut Workspace, PathBuf, &mut Window, &mut Context<Workspace>)| {
             let (me, path) = (me.clone(), path.clone());
@@ -5557,6 +5564,41 @@ impl Workspace {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
             },
         ];
+        if let Some(list) = &folder_list {
+            let entry = match list {
+                SidebarFolderList::Pinned => pins.iter().find(|p| p.path == path),
+                SidebarFolderList::Group(name) => cx.global::<crate::settings::Settings>().sidebar_groups.iter()
+                    .find(|g| &g.name == name).and_then(|g| g.folders.iter().find(|f| f.path == path)),
+            };
+            let label = entry.and_then(|entry| entry.label.clone());
+            let (target, list, workspace) = (path.clone(), list.clone(), me.clone());
+            let initial = label.clone().unwrap_or_default();
+            items.push(Item::action(t!("Görünen adı düzenle…"), MenuIcon::Lucide(L::Pencil), move |w, cx| {
+                let (target, list, workspace) = (target.clone(), list.clone(), workspace.clone());
+                crate::prompt::show(
+                    t!("Görünen adı düzenle…"),
+                    None,
+                    Some((initial.clone(), rf_core::history::pin_name(&target))),
+                    vec![
+                        crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                            let label = text.unwrap_or_default().trim().to_string();
+                            let label = (!label.is_empty()).then_some(label);
+                            let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, label, cx));
+                            Ok(())
+                        }),
+                        crate::prompt::Button::cancel(),
+                    ],
+                    w,
+                    cx,
+                );
+            }));
+            if label.is_some() {
+                let (target, list, workspace) = (path.clone(), list.clone(), me.clone());
+                items.push(Item::action(t!("Görünen adı sıfırla"), MenuIcon::Lucide(L::X), move |_, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.set_sidebar_folder_label(&list, &target, None, cx));
+                }));
+            }
+        }
         if cx.global::<crate::settings::Settings>().sidebar_recent > 0 && crate::folder_history::is_listed(&path) {
             items.push(Item::action(t!("Son klasörlerden kaldır"), MenuIcon::Lucide(L::ListX), with(|_, p, _, cx| {
                 crate::folder_history::forget(Some(&p));
@@ -5684,7 +5726,7 @@ impl Workspace {
         }
         // the row of quick buttons the file list's menu has (issue 53: "Can't do basic functions like copy, cut, delete, rename for
         // the folders at the left pane"). A drive's root can be pasted into, not cut, renamed or deleted.
-        let quick = {
+        let mut quick = {
             use crate::fluent_menu::Quick;
             let clip = |kind: rf_win::fileops::Transfer| {
                 let p = path.clone();
@@ -5703,7 +5745,6 @@ impl Workspace {
                 Quick::new(L::ClipboardPaste, t!("Yapıştır  (Ctrl+V)"), rf_win::clipboard::can_paste(), with(|ws, p, w, cx| {
                     ws.active_tab().clone().update(cx, |v, cx| v.paste_to(p, w, cx))
                 })),
-                Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, with(|ws, p, w, cx| ws.rename_place(p, w, cx))),
                 Quick::new(
                     L::Share2,
                     t!("Paylaş"),
@@ -5725,6 +5766,11 @@ impl Workspace {
                 ),
             ]
         };
+        if folder_list.is_none() {
+            quick.insert(3, crate::fluent_menu::Quick::new(
+                L::TextCursorInput, t!("Yeniden adlandır  (F2)"), !root, with(|ws, p, w, cx| ws.rename_place(p, w, cx)),
+            ));
+        }
         // Explorer's access keys, as the file list's menu has them (issue 1456: R for Properties did nothing on a drive)
         crate::ctx_menu::own_access_keys(&mut items);
         let menu = if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
@@ -5734,6 +5780,27 @@ impl Workspace {
         };
         let view = self.active_tab().downgrade();
         crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), view, cx);
+    }
+
+    fn set_sidebar_folder_label(&self, list: &SidebarFolderList, path: &Path, label: Option<String>, cx: &mut App) {
+        let default_pins = matches!(list, SidebarFolderList::Pinned).then(|| self.current_pins(cx));
+        crate::settings::update(cx, |s| {
+            let entries = match list {
+                SidebarFolderList::Pinned => {
+                    if s.pinned.is_none() && label.is_none() {
+                        return;
+                    }
+                    s.pinned.get_or_insert_with(|| default_pins.unwrap_or_default())
+                }
+                SidebarFolderList::Group(name) => {
+                    let Some(group) = s.sidebar_groups.iter_mut().find(|g| &g.name == name) else { return };
+                    &mut group.folders
+                }
+            };
+            if let Some(entry) = entries.iter_mut().find(|entry| entry.path == path) {
+                entry.label = label;
+            }
+        });
     }
 
     /// Renames a folder of the sidebar or the folder tree (its menu's Rename, issue 53): asks the new name, renames it off the
@@ -5824,8 +5891,8 @@ impl Workspace {
         }
         let mut list = self.current_pins(cx);
         for d in dirs {
-            if !list.contains(&d) {
-                list.push(d);
+            if !list.iter().any(|p| p.path == d) {
+                list.push(d.into());
             }
         }
         crate::settings::update(cx, |s| s.pinned = Some(list));
@@ -5881,9 +5948,9 @@ impl Workspace {
     fn set_pinned(&mut self, path: PathBuf, pin: bool, cx: &mut Context<Self>) {
         let mut list = self.current_pins(cx);
         if !pin {
-            list.retain(|p| *p != path);
-        } else if !list.contains(&path) {
-            list.push(path);
+            list.retain(|p| p.path != path);
+        } else if !list.iter().any(|p| p.path == path) {
+            list.push(path.into());
         }
         crate::settings::update(cx, |s| s.pinned = Some(list));
         self.places.update(cx, |p, cx| p.refresh(cx));
@@ -7078,7 +7145,7 @@ impl Workspace {
                             MouseButton::Right,
                             cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.sidebar_menu(dir.clone(), window, cx);
+                                this.sidebar_menu(dir.clone(), None, window, cx);
                             }),
                         )
                     })
@@ -7235,7 +7302,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
     ) -> impl IntoElement + use<> {
-        self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
+        self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None, None)
     }
 
     /// [`sidebar_item`](Self::sidebar_item) whose picture in the Windows look is the one of `shell_icon` (a name the shell takes)
@@ -7256,7 +7323,10 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&str>,
+        folder_list: Option<SidebarFolderList>,
     ) -> impl IntoElement + use<> {
+        let path_tip = folder_list.as_ref().and_then(|_| target.path())
+            .map(|path| rf_core::history::redact_credentials(&path.to_string_lossy()));
         let target2 = target.clone();
         let target3 = target.clone();
         let spring_to = target.clone();
@@ -7402,6 +7472,9 @@ impl Workspace {
             .role(Role::ListItem)
             .aria_label(label.clone())
             .aria_selected(active)
+            .when_some(path_tip, |d, tip| {
+                d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            })
             // A row of the scrolling sidebar never shrinks: squeezed to its least height, a drive's second line ran into the next row.
             .flex_shrink_0()
             .min_h(px(row_h))
@@ -7533,7 +7606,7 @@ impl Workspace {
                     MouseButton::Right,
                     cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        this.sidebar_menu(path.clone(), window, cx);
+                        this.sidebar_menu(path.clone(), folder_list.clone(), window, cx);
                     }),
                 )
             })
@@ -7844,11 +7917,14 @@ impl Workspace {
             }
             let loc = Location::Path(f.path.clone());
             let active = cur == loc;
-            let title = labels[i].clone();
+            let title = cx.global::<crate::settings::Settings>().pinned.as_deref()
+                .and_then(|pins| pins.iter().find(|pin| pin.path == f.path))
+                .and_then(|pin| pin.label.clone())
+                .unwrap_or_else(|| labels[i].clone());
             let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into() };
             let target_path = f.path.clone();
             let recycle_target = f.path.clone();
-            let item = self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+            let item = self.sidebar_item_with_shell_icon(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES, None, Some(SidebarFolderList::Pinned));
             // drag a pin onto another to reorder
             head = head.child(
                 div()
@@ -7911,7 +7987,8 @@ impl Workspace {
         // The folders visited last (`sidebar_recent`, off by default), in view with the pins. Not on the rail, where they all look alike.
         let recent = cx.global::<crate::settings::Settings>().sidebar_recent;
         if recent > 0 && !rail {
-            let list = crate::folder_history::listed(recent, &self.current_pins(cx));
+            let paths: Vec<_> = self.current_pins(cx).into_iter().map(|pin| pin.path).collect();
+            let list = crate::folder_history::listed(recent, &paths);
             if list.is_none() {
                 cx.spawn(async move |this, cx| {
                     cx.background_spawn(async { crate::folder_history::load() }).await;
@@ -8009,6 +8086,7 @@ impl Workspace {
                     cx,
                     crate::icon_theme::FOLDER_NAMES,
                     Some(known.this_pc_name()),
+                    None,
                 );
                 col = col.child(row);
             }
@@ -8203,6 +8281,7 @@ impl Workspace {
                     cx,
                     names,
                     c.shell_icon.as_deref(),
+                    None,
                 ));
             }
         }
@@ -8789,19 +8868,19 @@ fn pin_insert_zone(top: f32, bottom: f32, y: f32) -> Option<bool> {
 
 /// `pins` with `dirs` pinned before or after `at`; a folder pinned already moves there, in the order dropped. `None` when nothing
 /// changes (no folders, `at` is not pinned or is one of the dropped folders, or they are there already).
-fn pins_with_inserted(pins: &[PathBuf], dirs: &[PathBuf], at: &Path, after: bool) -> Option<Vec<PathBuf>> {
+fn pins_with_inserted<T: AsRef<Path> + Clone + From<PathBuf> + PartialEq>(pins: &[T], dirs: &[PathBuf], at: &Path, after: bool) -> Option<Vec<T>> {
     if dirs.is_empty() || dirs.iter().any(|d| d == at) {
         return None;
     }
-    let mut out: Vec<PathBuf> = pins.iter().filter(|p| !dirs.contains(p)).cloned().collect();
-    let ix = out.iter().position(|p| p == at)? + usize::from(after);
+    let mut out: Vec<T> = pins.iter().filter(|p| !dirs.iter().any(|d| d == p.as_ref())).cloned().collect();
+    let ix = out.iter().position(|p| p.as_ref() == at)? + usize::from(after);
     let mut seen = Vec::new();
     for d in dirs {
         if !seen.contains(d) {
             seen.push(d.clone());
         }
     }
-    out.splice(ix..ix, seen);
+    out.splice(ix..ix, seen.into_iter().map(|d| pins.iter().find(|p| p.as_ref() == d).cloned().unwrap_or_else(|| d.into())));
     (out != pins).then_some(out)
 }
 
@@ -8919,15 +8998,15 @@ fn recycle_drop_items(paths: &[PathBuf]) -> Vec<PathBuf> {
 
 /// `None` is the virtual bin, never a path passed to file or bookmark operations.
 /// Resolve identities again at drop time because Places refreshes asynchronously.
-fn reordered_sidebar_pins(
-    pins: &[PathBuf], bin: bool, position: Option<usize>, from: Option<&Path>, to: Option<&Path>,
-) -> Option<(Vec<PathBuf>, Option<usize>)> {
-    let mut rows: Vec<Option<PathBuf>> = pins.iter().cloned().map(Some).collect();
+fn reordered_sidebar_pins<T: AsRef<Path> + Clone>(
+    pins: &[T], bin: bool, position: Option<usize>, from: Option<&Path>, to: Option<&Path>,
+) -> Option<(Vec<T>, Option<usize>)> {
+    let mut rows: Vec<Option<T>> = pins.iter().cloned().map(Some).collect();
     if bin {
         rows.insert(position.unwrap_or(rows.len()).min(rows.len()), None);
     }
-    let from = rows.iter().position(|p| p.as_deref() == from)?;
-    let to = rows.iter().position(|p| p.as_deref() == to)?;
+    let from = rows.iter().position(|p| p.as_ref().map(AsRef::as_ref) == from)?;
+    let to = rows.iter().position(|p| p.as_ref().map(AsRef::as_ref) == to)?;
     if from == to { return None; }
     let row = rows.remove(from);
     rows.insert(to, row);
@@ -9008,7 +9087,7 @@ mod recycle_pin_order_tests {
         assert_eq!(reordered_sidebar_pins(&pins, true, Some(99), None, Some(Path::new("A"))).unwrap().1, Some(0));
         assert!(reordered_sidebar_pins(&pins, true, None, None, Some(Path::new("gone"))).is_none());
         assert!(reordered_sidebar_pins(&pins, true, None, None, None).is_none());
-        assert!(reordered_sidebar_pins(&[], true, None, None, None).is_none());
+        assert!(reordered_sidebar_pins::<PathBuf>(&[], true, None, None, None).is_none());
         assert!(reordered_sidebar_pins(&pins, false, None, None, Some(Path::new("A"))).is_none());
         assert_eq!(reordered_sidebar_pins(&pins, false, None, Some(Path::new("A")), Some(Path::new("B"))).unwrap().0,
             [PathBuf::from("B"), PathBuf::from("A")]);

@@ -193,13 +193,64 @@ pub struct SessionTabMark {
     pub name: String,
 }
 
+/// A saved folder row. Older settings stored each row as just a path.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "SavedSidebarFolder")]
+pub struct SidebarFolder {
+    pub path: PathBuf,
+    pub label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedSidebarFolder {
+    Path(PathBuf),
+    Entry {
+        path: PathBuf,
+        #[serde(default)]
+        label: Option<String>,
+    },
+}
+
+impl From<SavedSidebarFolder> for SidebarFolder {
+    fn from(saved: SavedSidebarFolder) -> Self {
+        match saved {
+            SavedSidebarFolder::Path(path) => path.into(),
+            SavedSidebarFolder::Entry { path, label } => Self { path, label },
+        }
+    }
+}
+
+impl From<PathBuf> for SidebarFolder {
+    fn from(path: PathBuf) -> Self {
+        Self { path, label: None }
+    }
+}
+
+impl AsRef<std::path::Path> for SidebarFolder {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Serialize for SidebarFolder {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let Some(label) = &self.label else { return self.path.serialize(serializer) };
+        let mut entry = serializer.serialize_struct("SidebarFolder", 2)?;
+        entry.serialize_field("path", &self.path)?;
+        entry.serialize_field("label", label)?;
+        entry.end()
+    }
+}
+
 /// A group of folders in the sidebar (`Settings::sidebar_groups`): its name, its folders in the user's order, and whether it is folded
 /// shut with a click on its heading. Groups are told apart by their names, which are kept unique (`sidebar_groups::checked_name`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarGroup {
     pub name: String,
-    pub folders: Vec<std::path::PathBuf>,
+    pub folders: Vec<SidebarFolder>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub folded: bool,
 }
@@ -1155,7 +1206,7 @@ pub struct Settings {
     /// Sessions saved by name (the tab strip's menu: "Save session…", "Open session").
     pub saved_sessions: Vec<NamedSession>,
     /// User pins. `None` = the default known folders.
-    pub pinned: Option<Vec<PathBuf>>,
+    pub pinned: Option<Vec<SidebarFolder>>,
     /// Folder aliases: `@name` in the address box (Files' folder aliases).
     pub folder_aliases: std::collections::BTreeMap<String, PathBuf>,
     /// The drives that are not listed (the sidebar, the Home page, the address bar's list of drives), as letters ("V"). A drive
@@ -3492,10 +3543,10 @@ mod tests {
     fn an_ftp_pin_survives_a_save_and_a_load() {
         let mut s = super::Settings::default();
         let url = std::path::PathBuf::from("ftp://user:pw@host/enpub/sub");
-        s.pinned = Some(vec![url.clone()]);
+        s.pinned = Some(vec![url.clone().into()]);
         let text = toml::to_string_pretty(&s).unwrap();
         let back = super::Settings::parse_migrated(&text).unwrap();
-        assert_eq!(back.pinned, Some(vec![url]), "{text}");
+        assert_eq!(back.pinned, Some(vec![url.into()]), "{text}");
     }
 
     #[test]
@@ -3891,14 +3942,39 @@ mod lenient_tests {
         let s = Settings::parse_lenient("theme = \"dark\"\npinned = ['C:\\Work']\n").unwrap();
         assert!(!s.sidebar_groups_on && s.sidebar_groups.is_empty(), "older settings files have no groups");
         let groups = vec![
-            super::SidebarGroup { name: "Projects".into(), folders: vec![r"D:\Projects\website".into(), r"D:\Projects\app".into()], folded: false },
-            super::SidebarGroup { name: "Work".into(), folders: vec![r"C:\Work\clients".into()], folded: true },
+            super::SidebarGroup { name: "Projects".into(), folders: [r"D:\Projects\website", r"D:\Projects\app"].into_iter().map(|path| std::path::PathBuf::from(path).into()).collect(), folded: false },
+            super::SidebarGroup { name: "Work".into(), folders: vec![std::path::PathBuf::from(r"C:\Work\clients").into()], folded: true },
         ];
         let on = Settings { sidebar_groups_on: true, sidebar_groups: groups.clone(), pinned: s.pinned.clone(), ..Default::default() };
         let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.sidebar_groups_on);
         assert_eq!(back.sidebar_groups, groups);
-        assert_eq!(back.pinned, Some(vec![std::path::PathBuf::from(r"C:\Work")]), "the pins are a list of their own");
+        assert_eq!(back.pinned, Some(vec![std::path::PathBuf::from(r"C:\Work").into()]), "the pins are a list of their own");
+    }
+
+    #[test]
+    fn sidebar_labels_round_trip_with_legacy_pin_and_group_paths() {
+        let legacy = r#"
+pinned = ['C:\Work', 'C:\Home']
+sidebar_groups_on = true
+
+[[sidebar_groups]]
+name = "Clients"
+folders = ['C:\Work', 'D:\Archive']
+folded = true
+"#;
+        let mut settings = Settings::parse_lenient(legacy).unwrap();
+        let pins = settings.pinned.as_mut().unwrap();
+        assert_eq!(pins.len(), 2);
+        assert!(pins.iter().all(|pin| pin.label.is_none()));
+        assert_eq!(settings.sidebar_groups[0].folders.len(), 2);
+        pins[0].label = Some("My work".into());
+        settings.sidebar_groups[0].folders[0].label = Some("Client files".into());
+
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let back = Settings::parse_lenient(&text).unwrap();
+        assert_eq!(back.pinned, settings.pinned);
+        assert_eq!(back.sidebar_groups, settings.sidebar_groups);
     }
 
     #[test]
